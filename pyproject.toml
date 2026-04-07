@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-cli"
+version = "0.1.0"
+description = "The easiest LLM CLI tool — supports Ollama, OpenAI, vLLM, and any OpenAI-compatible server"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["llm", "cli", "ollama", "openai", "ai"]
+dependencies = [
+    "httpx>=0.27",
+]
+
+[project.scripts]
+llm = "llm_cli.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-dir]
+"" = "src"
