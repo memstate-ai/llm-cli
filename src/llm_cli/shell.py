@@ -110,7 +110,7 @@ def _handle_command(raw: str, state: _State) -> None:
     Prints an error and returns if the command is invalid.
     """
     # Strip leading slash and split into tokens.
-    # maxsplit=2 so that "/system Be helpful and kind" → ["system", "Be helpful and kind"]
+    # maxsplit=1 so that "/system Be helpful and kind" → ["system", "Be helpful and kind"]
     parts = raw[1:].split(maxsplit=1)
     if not parts:
         _print_error("Empty command.  Type /help for available commands.")
@@ -253,9 +253,10 @@ def _send_message(text: str, state: _State) -> None:
                 history=state.history,
                 stream=True,
             )
-        # Append this turn to multi-turn history
-        state.history.append({"role": "user", "content": text})
-        state.history.append({"role": "assistant", "content": response})
+        # Only append to history if we got a valid response
+        if response:
+            state.history.append({"role": "user", "content": text})
+            state.history.append({"role": "assistant", "content": response})
     except LLMError as exc:
         _print_error(str(exc))
     except KeyboardInterrupt:
@@ -278,6 +279,17 @@ def _cmd_preset_add() -> Optional[dict[str, Any]]:
 
     try:
         name = _prompt_required("  Preset name (e.g. 'my-vllm'): ")
+
+        # Warn if the preset already exists
+        existing = {p["name"] for p in list_presets()}
+        if name in existing:
+            confirm = input(
+                f"  Preset '{name}' already exists.  Overwrite? [y/N]: "
+            ).strip().lower()
+            if confirm not in ("y", "yes"):
+                print("  Cancelled.")
+                return None
+
         api_url = _prompt_required(
             "  Server URL (e.g. 'http://localhost:11434'): "
         )

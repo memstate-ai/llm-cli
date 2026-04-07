@@ -13,8 +13,7 @@ chunks incrementally then returns the full concatenated response.
 from __future__ import annotations
 
 import json
-import sys
-from typing import Any, Generator, Optional
+from typing import Any, Optional
 
 import httpx
 
@@ -146,6 +145,9 @@ class LLMClient:
                 response = self._http.post(url, json=payload)
                 _raise_for_status(response, "Ollama")
                 data = response.json()
+                # Surface Ollama-level error field (e.g. model not found in non-stream)
+                if data.get("error"):
+                    raise LLMError(f"Ollama error: {data['error']}")
                 return data.get("message", {}).get("content", "")
         except httpx.ConnectError as exc:
             raise LLMError(
@@ -157,6 +159,12 @@ class LLMClient:
             raise LLMError(
                 f"Request to Ollama timed out after {self.timeout}s.\n"
                 f"The model may be loading or the server is overloaded."
+            ) from exc
+        except (httpx.UnsupportedProtocol, httpx.InvalidURL) as exc:
+            raise LLMError(
+                f"Invalid server URL '{base_url}'.\n"
+                f"Make sure the URL starts with http:// or https://\n"
+                f"Details: {exc}"
             ) from exc
 
     def _stream_ollama(self, url: str, payload: dict[str, Any]) -> str:
@@ -173,6 +181,10 @@ class LLMClient:
                 except json.JSONDecodeError:
                     continue  # skip malformed lines
 
+                # Surface Ollama-level errors embedded in the stream
+                if chunk.get("error"):
+                    raise LLMError(f"Ollama error: {chunk['error']}")
+
                 content = chunk.get("message", {}).get("content", "")
                 if content:
                     print(content, end="", flush=True)
@@ -181,7 +193,8 @@ class LLMClient:
                 if chunk.get("done"):
                     break
 
-        print()  # newline after streaming finishes
+        if chunks:
+            print()  # newline after streaming finishes (only if we got content)
         return "".join(chunks)
 
     # ─── OpenAI-compatible implementation ────────────────────────────────────
@@ -244,6 +257,12 @@ class LLMClient:
             raise LLMError(
                 f"Request timed out after {self.timeout}s."
             ) from exc
+        except (httpx.UnsupportedProtocol, httpx.InvalidURL) as exc:
+            raise LLMError(
+                f"Invalid server URL '{base_url}'.\n"
+                f"Make sure the URL starts with http:// or https://\n"
+                f"Details: {exc}"
+            ) from exc
 
     def _stream_openai(
         self,
@@ -275,7 +294,8 @@ class LLMClient:
                     print(content, end="", flush=True)
                     chunks.append(content)
 
-        print()  # newline after streaming finishes
+        if chunks:
+            print()  # newline after streaming finishes (only if we got content)
         return "".join(chunks)
 
 

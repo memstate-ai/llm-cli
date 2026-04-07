@@ -23,6 +23,7 @@ from llm_cli.config import (
     get_default_preset_name,
     get_preset,
     add_preset,
+    remove_preset,
 )
 
 
@@ -39,7 +40,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "Interactive shell commands:\n"
+            "Interactive shell commands (prefix with /):\n"
             "  /help            Show available commands\n"
             "  /preset list     List saved presets\n"
             "  /preset add      Add a new preset\n"
@@ -123,35 +124,6 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
-    # ── Resolve preset ────────────────────────────────────────────────────
-    try:
-        preset = _resolve_preset(args)
-    except (KeyError, RuntimeError, ValueError) as exc:
-        _die(str(exc))
-        return  # unreachable; _die calls sys.exit
-
-    # ── Single-shot mode ──────────────────────────────────────────────────
-    if args.prompt:
-        _run_single_shot(args, preset)
-    else:
-        # Interactive shell
-        from llm_cli.shell import run_shell
-        run_shell(
-            preset_name=preset["name"] if not args.url else None,
-            model=args.model,
-            system_prompt=args.system_prompt,
-        )
-        # If --url was passed we already have a resolved preset; hand it over
-        # by starting shell with the ad-hoc preset already set.
-        # But run_shell takes preset_name — if URL given, we need a different approach.
-        # (Handled below)
-
-
-def main(argv: Optional[list[str]] = None) -> None:  # type: ignore[no-redef]  # noqa: F811
-    """Entry point registered in pyproject.toml as 'llm'."""
-    parser = _build_parser()
-    args = parser.parse_args(argv)
-
     # ── Resolve preset (from --preset, --url, or default) ─────────────────
     try:
         preset = _resolve_preset(args)
@@ -168,12 +140,8 @@ def main(argv: Optional[list[str]] = None) -> None:  # type: ignore[no-redef]  #
     from llm_cli.shell import run_shell
 
     # If the user passed --url we synthesised an ad-hoc preset that isn't
-    # saved to disk.  We pass it directly into run_shell via a slightly
-    # different path: temporarily save it with a generated name so the shell
-    # can look it up, OR (simpler) start with preset_name=None and let the
-    # shell default, then override in state.  The cleanest approach:
-    # always pass the preset name if it exists in config, otherwise save
-    # the ad-hoc preset under a temporary name.
+    # saved to disk.  Temporarily register it so the shell's name-lookup works,
+    # then clean it up on exit.
     if args.url:
         _run_shell_with_preset(preset, args.model, args.system_prompt)
     else:
@@ -210,9 +178,9 @@ def _resolve_preset(args: argparse.Namespace) -> dict:
     name = args.preset or get_default_preset_name()
     preset = get_preset(name)  # raises KeyError if not found
 
-    # Allow command-line API key override
+    # Allow command-line API key override (shallow copy — don't mutate disk data)
     if args.api_key:
-        preset = dict(preset)  # shallow copy — don't mutate disk data
+        preset = dict(preset)
         preset["api_key"] = args.api_key
 
     return preset
@@ -246,14 +214,14 @@ def _run_shell_with_preset(
     system_override: Optional[str],
 ) -> None:
     """
-    Start the interactive shell using an already-resolved preset dict.
+    Start the interactive shell using an already-resolved ad-hoc preset.
 
-    This is used when --url was given (ad-hoc preset, not on disk).
-    We temporarily save it so the shell's lookup-by-name works,
-    then clean up on exit.
+    Temporarily registers the preset under a generated name so the shell's
+    name-lookup works, then removes it on exit (even if the shell crashes).
+    Note: the api_key is briefly written to disk with 600 permissions and
+    removed in the finally block; this is necessary for the shell's /status
+    and /preset use commands to work consistently.
     """
-    import tempfile
-
     tmp_name = f"__adhoc_{id(preset)}"
     add_preset(
         name=tmp_name,
@@ -272,7 +240,6 @@ def _run_shell_with_preset(
         )
     finally:
         try:
-            from llm_cli.config import remove_preset
             remove_preset(tmp_name)
         except Exception:
             pass
