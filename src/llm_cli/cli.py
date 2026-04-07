@@ -18,7 +18,7 @@ import sys
 from typing import Optional
 
 from llm_cli import __version__
-from llm_cli.client import LLMClient, LLMError
+from llm_cli.client import LLMClient, LLMError, _normalize_url
 from llm_cli.config import (
     get_default_preset_name,
     get_preset,
@@ -69,8 +69,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--url", "-u",
         metavar="URL",
         help=(
-            "Override server URL directly (e.g. http://my-server:8000).  "
-            "Creates an ad-hoc preset; use --api-type and --api-key as needed."
+            "Override server URL directly (e.g. http://my-server:8000 or localhost:11434).  "
+            "Creates an ad-hoc preset; use --api-type and --api-key as needed.  "
+            "http:// is prepended automatically if no scheme is given."
         ),
     )
     conn_group.add_argument(
@@ -165,10 +166,12 @@ def _resolve_preset(args: argparse.Namespace) -> dict:
       3. configured default preset
     """
     if args.url:
-        # Build a transient preset from the command-line flags
+        # Build a transient preset from the command-line flags.
+        # Normalize the URL so bare 'localhost:11434' becomes 'http://localhost:11434'.
+        normalized_url = _normalize_url(args.url)
         return {
             "name": "<ad-hoc>",
-            "api_url": args.url.rstrip("/"),
+            "api_url": normalized_url,
             "api_type": args.api_type,
             "api_key": args.api_key,
             "default_model": args.model or "",

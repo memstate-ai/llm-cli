@@ -25,6 +25,24 @@ class LLMError(Exception):
     """Raised when the LLM server returns an error or we can't reach it."""
 
 
+def _normalize_url(url: str) -> str:
+    """
+    Normalize a base URL:
+    - Strip trailing slashes
+    - Prepend 'http://' if no scheme (no '://') is present
+
+    Examples:
+        'localhost:11434'           → 'http://localhost:11434'
+        'http://localhost:11434/'   → 'http://localhost:11434'
+        'https://api.example.com'   → 'https://api.example.com'
+        'my-server'                 → 'http://my-server'
+    """
+    url = url.strip().rstrip("/")
+    if "://" not in url:
+        url = "http://" + url
+    return url
+
+
 class LLMClient:
     """
     Unified client for talking to Ollama or OpenAI-compatible endpoints.
@@ -123,7 +141,7 @@ class LLMClient:
         ``message.content`` field (and optionally ``message.thinking``).
         We print ``content`` only and skip ``thinking``.
         """
-        base_url = self.preset["api_url"].rstrip("/")
+        base_url = _normalize_url(self.preset["api_url"])
         url = f"{base_url}/api/chat"
 
         messages: list[dict[str, str]] = []
@@ -212,7 +230,7 @@ class LLMClient:
 
         Handles SSE streaming (data: {...}\\n\\n format) or non-streaming JSON.
         """
-        base_url = self.preset["api_url"].rstrip("/")
+        base_url = _normalize_url(self.preset["api_url"])
         # Support both bare base URLs and those that already include /v1
         if base_url.endswith("/v1"):
             url = f"{base_url}/chat/completions"
@@ -238,11 +256,15 @@ class LLMClient:
 
         try:
             if stream:
-                return self._stream_openai(url, headers, payload)
+                return self._stream_openai(url, payload, headers)
             else:
                 response = self._http.post(url, json=payload, headers=headers)
-                _raise_for_status(response, "OpenAI-compatible")
+                _raise_for_status(response, "OpenAI")
                 data = response.json()
+                if data.get("error"):
+                    err = data["error"]
+                    msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                    raise LLMError(f"API error: {msg}")
                 return (
                     data.get("choices", [{}])[0]
                     .get("message", {})
@@ -251,11 +273,12 @@ class LLMClient:
         except httpx.ConnectError as exc:
             raise LLMError(
                 f"Cannot connect to server at {base_url}.\n"
-                f"Check the URL in your preset.\nDetails: {exc}"
+                f"Details: {exc}"
             ) from exc
         except httpx.TimeoutException as exc:
             raise LLMError(
-                f"Request timed out after {self.timeout}s."
+                f"Request timed out after {self.timeout}s.\n"
+                f"The model may be loading or the server is overloaded."
             ) from exc
         except (httpx.UnsupportedProtocol, httpx.InvalidURL) as exc:
             raise LLMError(
@@ -267,49 +290,60 @@ class LLMClient:
     def _stream_openai(
         self,
         url: str,
-        headers: dict[str, str],
         payload: dict[str, Any],
+        headers: dict[str, str],
     ) -> str:
-        """Stream SSE from an OpenAI-compatible endpoint, return full text."""
+        """Stream SSE from an OpenAI-compatible server, return full text."""
         chunks: list[str] = []
         with self._http.stream("POST", url, json=payload, headers=headers) as resp:
-            _raise_for_status(resp, "OpenAI-compatible")
+            _raise_for_status(resp, "OpenAI")
             for raw_line in resp.iter_lines():
                 line = raw_line.strip()
                 if not line or line == "data: [DONE]":
                     continue
                 if line.startswith("data: "):
-                    line = line[6:]  # strip "data: " prefix
+                    line = line[6:]
                 try:
                     chunk = json.loads(line)
                 except json.JSONDecodeError:
                     continue
 
-                content = (
+                if chunk.get("error"):
+                    err = chunk["error"]
+                    msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                    raise LLMError(f"API error: {msg}")
+
+                delta = (
                     chunk.get("choices", [{}])[0]
                     .get("delta", {})
                     .get("content", "")
                 )
-                if content:
-                    print(content, end="", flush=True)
-                    chunks.append(content)
+                if delta:
+                    print(delta, end="", flush=True)
+                    chunks.append(delta)
 
         if chunks:
-            print()  # newline after streaming finishes (only if we got content)
+            print()
         return "".join(chunks)
 
 
-# ─── Helpers ──────────────────────────────────────────────────────────────────
+# ─── Helper ───────────────────────────────────────────────────────────────────
 
 
 def _raise_for_status(response: httpx.Response, provider: str) -> None:
-    """Raise LLMError with a helpful message if the HTTP status is an error."""
-    if response.status_code >= 400:
-        try:
-            body = response.text[:500]
-        except Exception:
-            body = "(could not read response body)"
-        raise LLMError(
-            f"{provider} server returned HTTP {response.status_code}.\n"
-            f"Response: {body}"
-        )
+    """Raise LLMError with a friendly message if the HTTP status indicates failure."""
+    if response.status_code < 400:
+        return
+    try:
+        body = response.json()
+        if isinstance(body, dict) and body.get("error"):
+            err = body["error"]
+            detail = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+        else:
+            detail = response.text[:300]
+    except Exception:
+        detail = response.text[:300]
+
+    raise LLMError(
+        f"{provider} server returned HTTP {response.status_code}: {detail}"
+    )
